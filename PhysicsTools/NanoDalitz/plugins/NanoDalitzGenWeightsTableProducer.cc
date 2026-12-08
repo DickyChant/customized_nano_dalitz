@@ -630,6 +630,10 @@ public:
       bool isMGVer2x = false;
 
       std::regex rwgt("<weight\\s+id=\"(.+)\">(.+)?(</weight>)?");
+      // An mg_reweighting group has no 'combine' attribute, so the weightgroup regexes above do not match it
+      auto isRwgtGroupStart = [&weightgroupRwgt](const std::string& line) {
+        return line.find("mg_reweighting") != std::string::npos && std::regex_search(line, weightgroupRwgt);
+      };
       std::smatch groups;
       for (auto iter = lheInfo->headers_begin(), end = lheInfo->headers_end(); iter != end; ++iter) {
         if (iter->tag() == "MG5ProcCard") {
@@ -667,7 +671,10 @@ public:
           if (lheDebug)
             std::cout << lines[iLine];
           auto foundWeightGroup = std::regex_search(lines[iLine], groups, ismg26x ? weightgroupmg26x : weightgroup);
-          if (foundWeightGroup || preScaleVariationGroup) {
+          // Until the scale variations are found every line is read as part of them. LO gridpacks run the
+          // reweighting before the systematics, so the mg_reweighting group comes first: keep it out of that
+          // branch (and of its inner loop below) so the weightgroupRwgt branch can collect its weights.
+          if ((foundWeightGroup || preScaleVariationGroup) && !isRwgtGroupStart(lines[iLine])) {
             std::string groupname;
             if (foundWeightGroup) {
               groupname = ismg26x ? groups.str(1) : groups.str(2);
@@ -707,6 +714,11 @@ public:
                     break;
                   } else
                     missed_weightgroup = false;
+                } else if (isRwgtGroupStart(lines[iLine])) {
+                  if (lheDebug)
+                    std::cout << ">>> Looks like LHE weights for reweighting, going back to the outer loop" << std::endl;
+                  --iLine;  // rewind by one, and go back to the outer loop
+                  break;
                 } else if (std::regex_search(lines[iLine], ismg26x ? weightgroupmg26x : weightgroup)) {
                   if (lheDebug)
                     std::cout << ">>> Looks like the beginning of a new weight group, I will assume I missed the end "
