@@ -241,3 +241,23 @@ def customizeAllMergedElectron2017(process):
 
 def customizeAllMergedElectron2018(process):
     return customizeAllMergedElectron(process, "2018")
+
+
+# ---------------------------------------------------------------------------
+# Generator weights: swap genWeightsTable for NanoDalitzGenWeightsTableProducer
+# (plugins/), the 15_0 producer with two fixes:
+#   - Sherpa: detected from its weight names; all generator weights go to PSWeight,
+#     divided by the nominal weight (backport of cms-sw/cmssw#49699; in stock 15_0
+#     PSWeight is a dummy 1.0, or divided by MEWeight with keepAllPSWeights).
+#   - MadGraph LO reweighting: the mg_reweighting group is no longer read as part of the
+#     scale variations, so LHEReweightingWeight is filled again (empty in stock 15_0
+#     since cms-sw/cmssw#46573).
+# MC only; a no-op when the process has no genWeightsTable.
+# ---------------------------------------------------------------------------
+def customizeGenWeights(process):
+    if not hasattr(process, "genWeightsTable"):
+        return process
+    process.genWeightsTable = cms.EDProducer("NanoDalitzGenWeightsTableProducer",
+                                             **process.genWeightsTable.parameters_())
+    print("[NanoDalitz] customizeGenWeights: genWeightsTable -> NanoDalitzGenWeightsTableProducer")
+    return process
