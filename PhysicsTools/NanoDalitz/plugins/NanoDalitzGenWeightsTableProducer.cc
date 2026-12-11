@@ -19,6 +19,9 @@
 #include "boost/algorithm/string.hpp"
 
 #include <array>
+#include <limits>
+#include <map>
+#include <sstream>
 #include <memory>
 
 #include <vector>
@@ -177,6 +180,9 @@ namespace {
     std::vector<std::string> rwgtIDs;
     std::string rwgtWeightDoc;
   };
+
+  // weight index for a variation that is not in the sample (filled with 1.0)
+  constexpr unsigned int kMissingWeight = std::numeric_limits<unsigned int>::max();
 
   constexpr std::array<unsigned int, 4> defPSWeightIDs = {{6, 7, 8, 9}};
   constexpr std::array<unsigned int, 4> defPSWeightIDs_alt = {{27, 5, 26, 4}};
@@ -345,6 +351,10 @@ public:
                           lheRwgtTab,
                           lheNamedTab,
                           genPSTab);
+    } else if (genWeightChoice->isSherpa) {
+      fillSherpaWeightTables(counter, genWeightChoice, weight, *genInfo, lheScaleTab, lhePdfTab, genPSTab);
+      lheRwgtTab = std::make_unique<nanoaod::FlatTable>(1, "LHEReweightingWeights", true);
+      lheNamedTab = std::make_unique<nanoaod::FlatTable>(1, "LHENamedWeights", true);
     } else if (getLHEweightsFromGenInfo) {
       fillLHEPdfWeightTablesFromGenInfo(
           counter, genWeightChoice, weight, *genInfo, lheScaleTab, lhePdfTab, lheNamedTab, genPSTab);
@@ -485,6 +495,40 @@ public:
     counter->incLHE(genWeight, wScale, wPDF, std::vector<double>(), std::vector<double>(), wPS);
   }
 
+  // Sherpa (no LHEEventProduct): scale and PDF variations picked in globalBeginLuminosityBlock, w_var / w_nominal
+  void fillSherpaWeightTables(Counter* counter,
+                              const DynamicWeightChoiceGenInfo* weightChoice,
+                              double genWeight,
+                              const GenEventInfoProduct& genProd,
+                              std::unique_ptr<nanoaod::FlatTable>& outScale,
+                              std::unique_ptr<nanoaod::FlatTable>& outPdf,
+                              std::unique_ptr<nanoaod::FlatTable>& outPS) const {
+    const auto& weights = genProd.weights();
+    const double w0 = weights.at(weightChoice->psBaselineID);
+    auto ratio = [&](unsigned int id) {
+      return (id == kMissingWeight || w0 == 0) ? 1.0 : weights.at(id) / w0;
+    };
+
+    std::vector<double> wScale, wPDF, wPS;
+    for (auto id : weightChoice->scaleWeightIDs)
+      wScale.push_back(ratio(id));
+    for (auto id : weightChoice->pdfWeightIDs)
+      wPDF.push_back(ratio(id));
+    std::string psWeightsDocStr;
+    setPSWeightInfo(weights, weightChoice, wPS, psWeightsDocStr);
+
+    outScale = std::make_unique<nanoaod::FlatTable>(wScale.size(), "LHEScaleWeight", false);
+    outScale->addColumn<float>("", wScale, weightChoice->scaleWeightsDoc, lheWeightPrecision_);
+
+    outPdf = std::make_unique<nanoaod::FlatTable>(wPDF.size(), "LHEPdfWeight", false);
+    outPdf->addColumn<float>("", wPDF, weightChoice->pdfWeightsDoc, lheWeightPrecision_);
+
+    outPS = std::make_unique<nanoaod::FlatTable>(wPS.size(), "PSWeight", false);
+    outPS->addColumn<float>("", wPS, psWeightsDocStr, lheWeightPrecision_);
+
+    counter->incLHE(genWeight, wScale, wPDF, std::vector<double>(), std::vector<double>(), wPS);
+  }
+
   void fillOnlyPSWeightTable(Counter* counter,
                              const DynamicWeightChoiceGenInfo* genWeightChoice,
                              double genWeight,
@@ -515,14 +559,13 @@ public:
     if (isSherpa) {
       const double nominal = genWeights.at(genWeightChoice->psBaselineID);
 
-      wPS.reserve(genWeights.size());
-      for (std::size_t i = 0; i < genWeights.size(); ++i) {
-        if (i == genWeightChoice->psBaselineID)
-          continue;
-        wPS.push_back(genWeights.at(i) / nominal);
-      }
+      wPS.reserve(genWeightChoice->psWeightIDs.size());
+      for (auto i : genWeightChoice->psWeightIDs)
+        wPS.push_back(nominal != 0 ? genWeights.at(i) / nominal : 1.0);
+      if (wPS.empty())
+        wPS.push_back(1.0);  // dummy, see globalBeginLuminosityBlock
 
-      psWeightDocStr = "Sherpa: all generator weights stored in PS (w_var / w_nominal)";
+      psWeightDocStr = genWeightChoice->psWeightsDoc;
       return;
     }
 
@@ -1063,24 +1106,98 @@ public:
         weightChoice->scaleWeightIDs.clear();
         weightChoice->pdfWeightIDs.clear();
 
-        // Include ALL the weights, even the "standard" ones: Weight, MEWeight, WeightNormalisation, NTrials
-        // in PS weights
-        for (unsigned int i = 0; i < weightNames.size(); ++i)
-          weightChoice->psWeightIDs.push_back(i);
+        // NanoDalitz: sort the Sherpa on-the-fly variations into the standard tables instead of storing
+        // everything in PSWeight. Names are MUR<r>_MUF<f>_PDF<lhaid> (Sherpa 2.2) or
+        // MUR=<r>__MUF=<f>__LHAPDF=<lhaid> (Sherpa 3); the full match skips ME-only (ME_ONLY_..., ME.MUR...)
+        // and EW (..._ASSEW...) variations.
+        std::regex sherpaVar("MUR=?([0-9.]+)_{1,2}MUF=?([0-9.]+)_{1,2}(?:PDF|LHAPDF=)([0-9]+)");
+        struct SherpaVar {
+          unsigned int idx;
+          float mur, muf;
+          unsigned int lhaid;
+        };
+        std::vector<SherpaVar> vars;
+        for (unsigned int i = 0; i < weightNames.size(); ++i) {
+          if (std::regex_match(weightNames[i], groups, sherpaVar))
+            vars.push_back({i, std::stof(groups.str(1)), std::stof(groups.str(2)), (unsigned int)std::stoul(groups.str(3))});
+        }
+        auto isScale = [](float x, float ref) { return std::abs(x - ref) < 1e-3f * ref; };
 
+        // scale: 9-point grid in the standard NanoAOD order (sorted by muR, then muF), at the PDF used by the
+        // off-nominal scale points; points missing in the sample (Sherpa runs 7-point) are filled with 1.0
+        auto offNominal = std::find_if(vars.begin(), vars.end(), [&](const SherpaVar& v) {
+          return !(isScale(v.mur, 1.f) && isScale(v.muf, 1.f));
+        });
+        if (offNominal != vars.end()) {
+          const unsigned int scalePDF = offNominal->lhaid;
+          const std::array<float, 3> grid = {{0.5f, 1.f, 2.f}};
+          std::ostringstream scaleDoc;
+          scaleDoc << "LHE scale variation weights (w_var / w_nominal), from the Sherpa ME+PS variations at PDF "
+                   << scalePDF << "; ";
+          int nfound = 0;
+          for (float mur : grid) {
+            for (float muf : grid) {
+              auto m = std::find_if(vars.begin(), vars.end(), [&](const SherpaVar& v) {
+                return v.lhaid == scalePDF && isScale(v.mur, mur) && isScale(v.muf, muf);
+              });
+              const unsigned int isw = weightChoice->scaleWeightIDs.size();
+              scaleDoc << (isw ? "; " : "") << "[" << isw << "] is MUR=" << mur << " MUF=" << muf;
+              if (m != vars.end()) {
+                weightChoice->scaleWeightIDs.push_back(m->idx);
+                ++nfound;
+              } else {
+                weightChoice->scaleWeightIDs.push_back(kMissingWeight);
+                scaleDoc << " (not in sample, set to 1)";
+              }
+            }
+          }
+          if (nfound > 0)
+            weightChoice->scaleWeightsDoc = scaleDoc.str();
+          else
+            weightChoice->scaleWeightIDs.clear();
+        }
+
+        // pdf: the first preferred PDF set with an error set at muR = muF = 1 (consecutive LHA IDs)
+        std::map<unsigned int, unsigned int> pdfAtNominalScale;  // lhaid -> weight index (first occurrence)
+        for (const auto& v : vars)
+          if (isScale(v.mur, 1.f) && isScale(v.muf, 1.f))
+            pdfAtNominalScale.emplace(v.lhaid, v.idx);
+        for (uint32_t lhaid : preferredPDFLHAIDs_) {
+          uint32_t first = pdfAtNominalScale.count(lhaid) ? lhaid : lhaid + 1;
+          std::vector<unsigned int> ids;
+          for (uint32_t id = first; pdfAtNominalScale.count(id); ++id)
+            ids.push_back(pdfAtNominalScale.at(id));
+          if (ids.size() < 2)
+            continue;  // only consider error sets
+          std::ostringstream pdfDoc;
+          pdfDoc << "LHE pdf variation weights (w_var / w_nominal) for LHA IDs " << first << " - "
+                 << first + ids.size() - 1 << ", from the Sherpa MUR=1 MUF=1 variations";
+          if (maxPdfWeights_ < ids.size()) {
+            ids.resize(maxPdfWeights_);
+            pdfDoc << ", truncated to the first " << maxPdfWeights_ << " replicas";
+          }
+          weightChoice->pdfWeightIDs = ids;
+          weightChoice->pdfWeightsDoc = pdfDoc.str();
+          break;
+        }
+
+        // PS: Sherpa has no separate shower weights, so a dummy unless keepAllPSWeights asks for every weight
+        // (as in cms-sw/cmssw#49699: all weights but the nominal, w_i / w_nominal, in GenLumiInfoHeader order)
         std::ostringstream psdoc;
-        psdoc << "[Sherpa detected] All generator weights are stored in the PSWeight table.\n"
-              << "  - Baseline weight (index " << weightChoice->psBaselineID << ") is kept UNNORMALIZED\n"
-              << "    and saved in 'genWeight' branch.\n"
-              << "  - All other weights are stored as w_i / w_baseline.\n"
-              << "  - This includes internal Sherpa weights (MEWeight, WeightNormalisation, NTrials)\n"
-              << "    as well as all additional variation weights.\n"
-              << "  - No splitting into scale/PDF containers is performed for Sherpa samples.\n"
-              << "  Stored indices: [0 .. " << (!weightNames.empty() ? weightNames.size() - 1 : 0) << "]\n";
+        if (keepAllPSWeights_) {
+          psdoc << "Sherpa: all generator weights except the nominal (w_var / w_nominal); ";
+          for (unsigned int i = 0, j = 0; i < weightNames.size(); ++i) {
+            if (i == weightChoice->psBaselineID)
+              continue;
+            weightChoice->psWeightIDs.push_back(i);
+            psdoc << (j ? "; " : "") << "[" << j << "] " << weightNames[i];
+            ++j;
+          }
+        } else {
+          psdoc << "dummy PS weight (1.0): Sherpa sample, scale variations are in LHEScaleWeight and PDF "
+                   "variations in LHEPdfWeight";
+        }
         weightChoice->psWeightsDoc = psdoc.str();
-
-        weightChoice->scaleWeightsDoc = "[Sherpa detected] scale weights not split (stored in PS container).";
-        weightChoice->pdfWeightsDoc = "[Sherpa detected] pdf weights not split (stored in PS container).";
 
         // --- Non-Sherpa processing ---
       } else {

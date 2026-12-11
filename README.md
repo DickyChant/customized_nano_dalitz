@@ -44,8 +44,10 @@ Customise entry points (`PhysicsTools/NanoDalitz/nano_cff`):
 - `customizeGenWeights` — MC generator weights (add it to the list, e.g.
   `--customise PhysicsTools/NanoDalitz/nano_cff.customizeAllMergedElectron2018,PhysicsTools/NanoDalitz/nano_cff.customizeGenWeights`).
   Replaces `genWeightsTable` with `NanoDalitzGenWeightsTableProducer`, the 15_0 producer plus two fixes:
-  Sherpa weights are stored in `PSWeight` divided by the nominal weight (backport of cms-sw/cmssw#49699;
-  stock 15_0 stores none), and MadGraph LO `LHEReweightingWeight` is filled again (empty in stock 15_0).
+  Sherpa scale and PDF variations go to `LHEScaleWeight` (9-point order, the two points Sherpa does not
+  run set to 1) and `LHEPdfWeight`, divided by the nominal weight (stock 15_0 stores none; `PSWeight` stays
+  a dummy, or all weights with `keepAllPSWeights`), and MadGraph LO `LHEReweightingWeight` is filled again
+  (empty in stock 15_0).
 
 For Run3, use `--era Run3` and a Run3 GlobalTag (15_0 branch). The producers are era-agnostic;
 the shipped HDalitz models are Run2-UL-trained, so Run3 scores run but are not Run3-calibrated

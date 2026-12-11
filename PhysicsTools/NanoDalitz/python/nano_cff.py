@@ -246,9 +246,12 @@ def customizeAllMergedElectron2018(process):
 # ---------------------------------------------------------------------------
 # Generator weights: swap genWeightsTable for NanoDalitzGenWeightsTableProducer
 # (plugins/), the 15_0 producer with two fixes:
-#   - Sherpa: detected from its weight names; all generator weights go to PSWeight,
-#     divided by the nominal weight (backport of cms-sw/cmssw#49699; in stock 15_0
-#     PSWeight is a dummy 1.0, or divided by MEWeight with keepAllPSWeights).
+#   - Sherpa: detected from its weight names (as in cms-sw/cmssw#49699). The on-the-fly
+#     variations are sorted into the standard tables, divided by the nominal weight:
+#     LHEScaleWeight = 9-point MUR/MUF grid in the usual NanoAOD order (points missing in
+#     the sample, e.g. [2] and [6] for Sherpa's 7-point, set to 1), LHEPdfWeight = the first
+#     preferredPDFs error set at MUR=MUF=1, PSWeight = dummy 1.0 (with keepAllPSWeights: all
+#     weights but the nominal, the #49699 layout). Stock 15_0 stores none of them.
 #   - MadGraph LO reweighting: the mg_reweighting group is no longer read as part of the
 #     scale variations, so LHEReweightingWeight is filled again (empty in stock 15_0
 #     since cms-sw/cmssw#46573).

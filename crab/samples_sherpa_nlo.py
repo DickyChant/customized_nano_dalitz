@@ -7,11 +7,13 @@ submit with --slim, which the Run2 _15X twins require:
 
 Weights: 4 Sherpa bookkeeping weights + 7-point scale + NNPDF31_nnlo_as_0118_mc_hessian_pdfas
 (103 members, member 0 repeating the central scale point) + NNPDF30_nnlo_as_0118_hessian central
-= 115 named weights. With customizeGenWeights all of them except the nominal go to PSWeight
-(114 entries, w_i/w_nominal, in GenLumiInfoHeader order): [0] MEWeight, [1] WeightNormalisation,
-[2] NTrials, [3..9] MUR/MUF (0.5,0.5) (0.5,1) (1,0.5) (1,1) (1,2) (2,1) (2,2) with PDF325300,
-[10] PDF325300 (member 0), [11..110] PDF325301..325400 (Hessian eigenvectors),
-[111] PDF325401 (alpha_s 0.116), [112] PDF325402 (alpha_s 0.120), [113] PDF303200.
+= 115 named weights. With customizeGenWeights (all w_i / w_nominal):
+  LHEScaleWeight (9): [0] MUR0.5 MUF0.5, [1] 0.5 1, [2] 0.5 2 (not run, 1.0), [3] 1 0.5, [4] 1 1,
+                      [5] 1 2, [6] 2 0.5 (not run, 1.0), [7] 2 1, [8] 2 2; all with PDF325300
+  LHEPdfWeight (103): PDF325300..325402 ([0] member 0, [1..100] Hessian, [101]/[102] alpha_s 0.116/0.120)
+  PSWeight (1): dummy 1.0 (Sherpa has no separate shower weights)
+The bookkeeping weights and the NNPDF30 central are not stored (keepAllPSWeights=True puts all 114
+non-nominal weights in PSWeight instead).
 
 130X MiniAOD needs the run3_nanoAOD_pre142X modifier under 15_0 (else jetPuppiTable throws
 UnknownUserFloat pileupJetIdPuppi:fullDiscriminant).
